@@ -41,6 +41,8 @@ interface ActivityLog {
   item_name: string;
   platform: string;
   user_id?: string | null;
+  cover_url?: string | null;
+  content_url?: string | null;
   created_at: string;
 }
 
@@ -94,11 +96,46 @@ export default function App() {
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   
+  // Month & Year Filter state
+  const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
+  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
+
   // Settings Form State
   const [sbUrl, setSbUrl] = useState('');
   const [sbKey, setSbKey] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  // Fetch logs for specific month and year
+  const fetchLogsForMonth = async (month: number, year: number) => {
+    if (isDemoMode) {
+      setLogs(GENERATE_MOCK_LOGS());
+      return;
+    }
+    const supabase = initSupabaseClient();
+    if (!supabase) return;
+    
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const startDate = new Date(year, month, 1).toISOString();
+      const endDate = new Date(year, month + 1, 1).toISOString();
+      const { data, error } = await supabase
+        .from('activity_logs')
+        .select('*')
+        .gte('created_at', startDate)
+        .lt('created_at', endDate)
+        .order('created_at', { ascending: false });
+        
+      if (error) throw error;
+      setLogs(data || []);
+    } catch (err: any) {
+      console.error(err);
+      setErrorMsg(err.message || 'Gagal mengambil log aktivitas bulanan.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // Load configuration initially
   useEffect(() => {
@@ -108,11 +145,19 @@ export default function App() {
       setSbKey(creds.key);
       handleConnect(creds.url, creds.key);
     } else {
-      // Default to demo mode if no configuration
       setIsDemoMode(true);
       setLogs(GENERATE_MOCK_LOGS());
     }
   }, []);
+
+  // Fetch monthly logs when connection status or date filter changes
+  useEffect(() => {
+    if (isConnected && !isDemoMode) {
+      fetchLogsForMonth(selectedMonth, selectedYear);
+    } else if (isDemoMode) {
+      setLogs(GENERATE_MOCK_LOGS());
+    }
+  }, [selectedMonth, selectedYear, isConnected, isDemoMode]);
 
   const handleConnect = async (url: string, key: string) => {
     setLoading(true);
@@ -120,29 +165,29 @@ export default function App() {
     setSuccessMsg('');
     
     try {
-      // Validate inputs
       if (!url.startsWith('https://') || key.length < 20) {
         throw new Error('Supabase URL harus valid dan Anon Key tidak boleh kosong.');
       }
       
       const supabase = initSupabaseClient();
       if (!supabase) {
-        // Fallback save and create
         saveSupabaseCredentials(url, key);
       }
       
       const activeClient = initSupabaseClient();
       if (!activeClient) throw new Error('Inisialisasi Supabase client gagal.');
       
-      // Try to fetch logs
+      // Initial fetch test
+      const startDate = new Date(selectedYear, selectedMonth, 1).toISOString();
+      const endDate = new Date(selectedYear, selectedMonth + 1, 1).toISOString();
       const { data, error } = await activeClient
         .from('activity_logs')
         .select('*')
-        .order('created_at', { ascending: false })
-        .limit(100);
-        
+        .gte('created_at', startDate)
+        .lt('created_at', endDate)
+        .order('created_at', { ascending: false });
+         
       if (error) {
-        // If table doesn't exist yet, we still connect but inform the user
         if (error.code === 'P0001' || error.message.includes('relation "public.activity_logs" does not exist')) {
           setIsConnected(true);
           setIsDemoMode(false);
@@ -169,7 +214,10 @@ export default function App() {
           { event: 'INSERT', schema: 'public', table: 'activity_logs' },
           (payload) => {
             const newLog = payload.new as ActivityLog;
-            setLogs((prevLogs) => [newLog, ...prevLogs.filter(l => l.id !== newLog.id)].slice(0, 100));
+            const logDate = new Date(newLog.created_at);
+            if (logDate.getMonth() === selectedMonth && logDate.getFullYear() === selectedYear) {
+              setLogs((prevLogs) => [newLog, ...prevLogs.filter(l => l.id !== newLog.id)]);
+            }
           }
         )
         .subscribe();
@@ -193,6 +241,35 @@ export default function App() {
     setIsDemoMode(true);
     setLogs(GENERATE_MOCK_LOGS());
     setSuccessMsg('Koneksi dihapus. Mode demo diaktifkan.');
+  };
+
+  const handleExportCSV = () => {
+    if (logs.length === 0) return;
+    
+    const headers = ['Waktu', 'Device ID', 'User ID (SSO)', 'Platform', 'Kategori Sektoral', 'Nama Item', 'Aksi', 'Cover URL', 'Content URL'];
+    const rows = logs.map(log => [
+      new Date(log.created_at).toLocaleString(),
+      log.device_id,
+      log.user_id || 'Anonymous',
+      log.platform.toUpperCase(),
+      log.sector_category.toUpperCase(),
+      log.item_name,
+      log.action_type,
+      log.cover_url || '',
+      log.content_url || ''
+    ]);
+    
+    // Using BOM to support UTF-8 in Excel
+    const csvContent = "\uFEFF" + [headers.join(','), ...rows.map(e => e.map(val => `"${val.toString().replace(/"/g, '""')}"`).join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    const monthNames = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    link.setAttribute('download', `mboistats_logs_${monthNames[selectedMonth]}_${selectedYear}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   // Helper stats computation
@@ -251,7 +328,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="sidebar-logo">
           <Database size={28} className="text-indigo-400" />
-          <span>MBOISTATS+ DB</span>
+          <span>MBOISTATS+</span>
         </div>
         
         <ul className="sidebar-menu">
@@ -307,7 +384,67 @@ export default function App() {
             <p>Sistem Pemantauan Akses & Trafik Layanan Statistik Kota Malang</p>
           </div>
           
-          <div className="topbar-actions">
+          <div className="topbar-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            {/* Filter Bulan */}
+            <select 
+              value={selectedMonth} 
+              onChange={(e) => setSelectedMonth(Number(e.target.value))}
+              style={{
+                background: '#1F2937',
+                color: '#F3F4F6',
+                border: '1px solid #374151',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                fontSize: '0.85rem',
+                cursor: 'pointer',
+                outline: 'none'
+              }}
+            >
+              {['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'].map((m, idx) => (
+                <option key={idx} value={idx}>{m}</option>
+              ))}
+            </select>
+
+            {/* Filter Tahun */}
+            <select 
+              value={selectedYear} 
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              style={{
+                background: '#1F2937',
+                color: '#F3F4F6',
+                border: '1px solid #374151',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                fontSize: '0.85rem',
+                cursor: 'pointer',
+                outline: 'none'
+              }}
+            >
+              {[2024, 2025, 2026, 2027].map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+
+            {/* Tombol Ekspor CSV */}
+            <button 
+              onClick={handleExportCSV}
+              disabled={logs.length === 0}
+              style={{
+                background: logs.length === 0 ? '#4B5563' : '#10B981',
+                color: '#FFFFFF',
+                border: 'none',
+                borderRadius: '6px',
+                padding: '6px 14px',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                cursor: logs.length === 0 ? 'not-allowed' : 'pointer',
+                transition: 'background 0.2s',
+                opacity: logs.length === 0 ? 0.5 : 1
+              }}
+            >
+              Ekspor CSV
+            </button>
+
             {isDemoMode ? (
               <span className="db-badge disconnected">
                 <span className="pulse-dot"></span>
@@ -640,6 +777,8 @@ create table public.activity_logs (
   item_name text not null,
   platform text not null,
   user_id text, -- Untuk integrasi SSO di kemudian hari
+  cover_url text,
+  content_url text,
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
