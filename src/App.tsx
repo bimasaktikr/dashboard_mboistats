@@ -48,8 +48,8 @@ interface ActivityLog {
 
 // Mock/Demo logs for visualization
 const GENERATE_MOCK_LOGS = (): ActivityLog[] => {
-  const sectors = ['kependudukan', 'kemiskinan', 'inflasi', 'ipm', 'kesejahteraan', 'ketenagakerjaan', 'pertanian'];
-  const actions = ['view_page', 'view_pdf', 'download_pdf'];
+  const sectors = ['kependudukan', 'kemiskinan', 'inflasi', 'ipm', 'kesejahteraan', 'ketenagakerjaan', 'pertanian', 'kontak', 'berita', 'infografis', 'publikasi'];
+  const actions = ['view_page', 'view_pdf', 'download_file', 'click_contact', 'click_contact_menu', 'click_temukan_brs', 'click_temukan_infografis', 'click_temukan_publikasi'];
   const items: Record<string, string[]> = {
     kependudukan: ['Penduduk Menurut Jenis Kelamin 2025', 'Penduduk Kecamatan Sukun 2025', 'Penduduk Klojen 2025'],
     kemiskinan: ['Tingkat Kemiskinan Kota Malang 2024', 'Indeks Kedalaman Kemiskinan 2024'],
@@ -57,7 +57,11 @@ const GENERATE_MOCK_LOGS = (): ActivityLog[] => {
     ipm: ['Indeks Pembangunan Manusia 2025', 'Harapan Lama Sekolah 2025', 'Rata-Rata Lama Sekolah'],
     kesejahteraan: ['Gini Rasio Kota Malang 2024', 'Pengeluaran Perkapita 2024'],
     ketenagakerjaan: ['Tingkat Pengangguran Terbuka 2025', 'Partisipasi Angkatan Kerja'],
-    pertanian: ['Produksi Padi & Beras Kota Malang 2024', 'Luas Panen Padi 2024']
+    pertanian: ['Produksi Padi & Beras Kota Malang 2024', 'Luas Panen Padi 2024'],
+    kontak: ['Alamat BPS Malang', 'Telepon BPS Malang', 'Email BPS Malang', 'WhatsApp BPS Malang', 'Instagram BPS Malang', 'Website BPS Malang', 'Informasi Pelayanan', 'Tentang Kami', 'Galeri InovaZI', 'Pengaduan', 'Feedback'],
+    berita: ['Temukan Berita lainnya', 'Indeks Ketimpangan Gender Kota Malang'],
+    infografis: ['Temukan Infografis lainnya', 'Visualisasi IPM Malang'],
+    publikasi: ['Temukan Publikasi lainnya', 'Katalog Publikasi Malang 2025']
   };
   
   const platforms = ['android', 'ios'];
