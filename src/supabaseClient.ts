@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 // Get credentials from localStorage or Environment variables
 export const getSupabaseCredentials = () => {
@@ -18,19 +18,38 @@ export const getSupabaseCredentials = () => {
 export const saveSupabaseCredentials = (url: string, key: string) => {
   localStorage.setItem('MBOISTATS_SB_URL', url);
   localStorage.setItem('MBOISTATS_SB_KEY', key);
+  clientInstance = null; // Reset instance so it re-initializes with new credentials
 };
 
 export const clearSupabaseCredentials = () => {
   localStorage.removeItem('MBOISTATS_SB_URL');
   localStorage.removeItem('MBOISTATS_SB_KEY');
+  clientInstance = null;
 };
 
-export const initSupabaseClient = () => {
+let clientInstance: SupabaseClient | null = null;
+let cachedUrl = '';
+let cachedKey = '';
+
+export const initSupabaseClient = (): SupabaseClient | null => {
   const { url, key, isConfigured } = getSupabaseCredentials();
   if (!isConfigured) return null;
   
+  if (clientInstance && cachedUrl === url && cachedKey === key) {
+    return clientInstance;
+  }
+  
   try {
-    return createClient(url, key);
+    clientInstance = createClient(url, key, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      }
+    });
+    cachedUrl = url;
+    cachedKey = key;
+    return clientInstance;
   } catch (error) {
     console.error('Failed to initialize Supabase client:', error);
     return null;
