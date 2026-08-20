@@ -10,7 +10,11 @@ import {
   Users, 
   Apple, 
   TrendingUp,
-  AlertTriangle
+  AlertTriangle,
+  Activity,
+  Info,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -35,8 +39,8 @@ import {
 // Types for Logs
 interface ActivityLog {
   id: string;
-  device_id: string;
   action_type: string;
+  content_type?: string;
   sector_category: string;
   item_name: string;
   platform: string;
@@ -44,6 +48,22 @@ interface ActivityLog {
   cover_url?: string | null;
   content_url?: string | null;
   created_at: string;
+}
+
+// Types for User Scoring
+interface UserScoring {
+  device_id: string;
+  user_id: string | null;
+  platform: string;
+  phase: 'cold-start' | 'warm-up' | 'established';
+  total_interactions: number;
+  w_explicit: number;
+  w_freq: number;
+  w_recency: number;
+  onboarding_sectors: string[] | null;
+  top_sector: string | null;
+  top_sector_score: number;
+  last_activity: string;
 }
 
 // Mock/Demo logs for visualization
@@ -75,16 +95,13 @@ const GENERATE_MOCK_LOGS = (): ActivityLog[] => {
     const sectorItems = items[sector];
     const item = sectorItems[Math.floor(Math.random() * sectorItems.length)];
     const platform = platforms[Math.floor(Math.random() * platforms.length)];
-    const deviceId = `dev-${Math.floor(Math.random() * 8) + 100}`;
-    
     logs.push({
       id: `mock-${i}`,
-      device_id: deviceId,
       action_type: action,
       sector_category: sector,
       item_name: item,
       platform: platform,
-      user_id: Math.random() > 0.7 ? `user-${Math.floor(Math.random() * 5) + 1}` : null,
+      user_id: Math.random() > 0.7 ? `user-${Math.floor(Math.random() * 5) + 1}@bps.go.id` : null,
       created_at: time.toISOString()
     });
   }
@@ -94,12 +111,16 @@ const GENERATE_MOCK_LOGS = (): ActivityLog[] => {
 const COLORS = ['#6366F1', '#10B981', '#EC4899', '#F59E0B', '#3B82F6', '#8B5CF6', '#EF4444'];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'overview' | 'logs' | 'settings'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'logs' | 'scoring' | 'settings'>('overview');
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   
+  // Live Logs Pagination State
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 100;
+
   // Month & Year Filter state
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
@@ -110,10 +131,44 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Fetch logs for specific month and year
+  // User Scoring State
+  const [scoringData, setScoringData] = useState<UserScoring[]>([]);
+  const [scoringLoading, setScoringLoading] = useState<boolean>(false);
+  const [showScoringFormula, setShowScoringFormula] = useState<boolean>(false);
+
+  // Fetch user scoring phases from Supabase RPC
+  const fetchScoringData = async () => {
+    if (isDemoMode) {
+      // Generate demo scoring data
+      setScoringData([
+        { device_id: 'demo-dev-101', user_id: 'user@student.ac.id', platform: 'android', phase: 'established', total_interactions: 45, w_explicit: 0.3, w_freq: 0.4, w_recency: 0.3, onboarding_sectors: ['perekonomian', 'ipm'], top_sector: 'perekonomian', top_sector_score: 62.2, last_activity: new Date().toISOString() },
+        { device_id: 'demo-dev-102', user_id: null, platform: 'ios', phase: 'warm-up', total_interactions: 5, w_explicit: 0.7, w_freq: 0.2, w_recency: 0.1, onboarding_sectors: ['pertanian'], top_sector: 'pertanian', top_sector_score: 80.0, last_activity: new Date(Date.now() - 86400000).toISOString() },
+        { device_id: 'demo-dev-103', user_id: 'guest@univ.ac.id', platform: 'android', phase: 'cold-start', total_interactions: 0, w_explicit: 1.0, w_freq: 0.0, w_recency: 0.0, onboarding_sectors: ['kemiskinan', 'kesejahteraan'], top_sector: null, top_sector_score: 0, last_activity: new Date(Date.now() - 172800000).toISOString() },
+        { device_id: 'demo-dev-104', user_id: null, platform: 'android', phase: 'warm-up', total_interactions: 8, w_explicit: 0.7, w_freq: 0.2, w_recency: 0.1, onboarding_sectors: ['tenaga_kerja'], top_sector: 'tenaga_kerja', top_sector_score: 50.0, last_activity: new Date(Date.now() - 3600000).toISOString() },
+        { device_id: 'demo-dev-105', user_id: 'dosen@mail.com', platform: 'android', phase: 'established', total_interactions: 22, w_explicit: 0.3, w_freq: 0.4, w_recency: 0.3, onboarding_sectors: ['kependudukan', 'perekonomian'], top_sector: 'kependudukan', top_sector_score: 40.9, last_activity: new Date(Date.now() - 7200000).toISOString() },
+      ]);
+      return;
+    }
+    const supabase = initSupabaseClient();
+    if (!supabase) return;
+    
+    setScoringLoading(true);
+    try {
+      const { data, error } = await supabase.rpc('get_all_user_scoring_phases');
+      if (error) throw error;
+      setScoringData(data || []);
+    } catch (err: any) {
+      console.error('Error fetching user scoring:', err);
+    } finally {
+      setScoringLoading(false);
+    }
+  };
+
+  // Fetch logs for specific month and year with batching & exact count
   const fetchLogsForMonth = async (month: number, year: number) => {
     if (isDemoMode) {
       setLogs(GENERATE_MOCK_LOGS());
+      setCurrentPage(1);
       return;
     }
     const supabase = initSupabaseClient();
@@ -121,18 +176,48 @@ export default function App() {
     
     setLoading(true);
     setErrorMsg('');
+    setCurrentPage(1);
     try {
       const startDate = new Date(year, month, 1).toISOString();
       const endDate = new Date(year, month + 1, 1).toISOString();
-      const { data, error } = await supabase
+
+      // 1. Ambil batch pertama (0..999) + exact total count dari database
+      const { data: firstBatch, count, error } = await supabase
         .from('activity_logs')
-        .select('*')
+        .select('*', { count: 'exact' })
         .gte('created_at', startDate)
         .lt('created_at', endDate)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .range(0, 999);
         
       if (error) throw error;
-      setLogs(data || []);
+
+      let allLogs = firstBatch || [];
+      const totalCount = count ?? allLogs.length;
+
+      // 2. Jika data melebihi 1000, tarik sisa batch secara paralel (1000..1999, 2000..2999, dst)
+      if (totalCount > 1000) {
+        const batchPromises = [];
+        for (let offset = 1000; offset < totalCount; offset += 1000) {
+          batchPromises.push(
+            supabase
+              .from('activity_logs')
+              .select('*')
+              .gte('created_at', startDate)
+              .lt('created_at', endDate)
+              .order('created_at', { ascending: false })
+              .range(offset, offset + 999)
+          );
+        }
+        const batchResults = await Promise.all(batchPromises);
+        for (const res of batchResults) {
+          if (res.data) {
+            allLogs = allLogs.concat(res.data);
+          }
+        }
+      }
+
+      setLogs(allLogs);
     } catch (err: any) {
       console.error(err);
       setErrorMsg(err.message || 'Gagal mengambil log aktivitas bulanan.');
@@ -163,6 +248,25 @@ export default function App() {
     }
   }, [selectedMonth, selectedYear, isConnected, isDemoMode]);
 
+  // Fetch scoring data when tab switches to 'scoring'
+  useEffect(() => {
+    if (activeTab === 'scoring') {
+      fetchScoringData();
+    }
+  }, [activeTab, isConnected, isDemoMode]);
+
+  const handleRefreshAll = async () => {
+    if (isDemoMode) {
+      setLogs(GENERATE_MOCK_LOGS());
+      if (activeTab === 'scoring') fetchScoringData();
+      return;
+    }
+    await fetchLogsForMonth(selectedMonth, selectedYear);
+    if (activeTab === 'scoring') {
+      await fetchScoringData();
+    }
+  };
+
   const handleConnect = async (url: string, key: string) => {
     setLoading(true);
     setErrorMsg('');
@@ -173,42 +277,15 @@ export default function App() {
         throw new Error('Supabase URL harus valid dan Anon Key tidak boleh kosong.');
       }
       
-      const supabase = initSupabaseClient();
-      if (!supabase) {
-        saveSupabaseCredentials(url, key);
-      }
-      
+      saveSupabaseCredentials(url, key);
       const activeClient = initSupabaseClient();
       if (!activeClient) throw new Error('Inisialisasi Supabase client gagal.');
       
-      // Initial fetch test
-      const startDate = new Date(selectedYear, selectedMonth, 1).toISOString();
-      const endDate = new Date(selectedYear, selectedMonth + 1, 1).toISOString();
-      const { data, error } = await activeClient
-        .from('activity_logs')
-        .select('*')
-        .gte('created_at', startDate)
-        .lt('created_at', endDate)
-        .order('created_at', { ascending: false });
-         
-      if (error) {
-        if (error.code === 'P0001' || error.message.includes('relation "public.activity_logs" does not exist')) {
-          setIsConnected(true);
-          setIsDemoMode(false);
-          setLogs([]);
-          setSuccessMsg('Terhubung ke Supabase! Catatan: Tabel "activity_logs" belum dibuat. Harap jalankan script SQL di panel Supabase.');
-          saveSupabaseCredentials(url, key);
-          setLoading(false);
-          return;
-        }
-        throw error;
-      }
-      
       setIsConnected(true);
       setIsDemoMode(false);
-      setLogs(data || []);
-      saveSupabaseCredentials(url, key);
       setSuccessMsg('Koneksi Supabase berhasil terjalin!');
+      
+      await fetchLogsForMonth(selectedMonth, selectedYear);
       
       // Setup Realtime Listener
       const channel = activeClient
@@ -250,10 +327,10 @@ export default function App() {
   const handleExportCSV = () => {
     if (logs.length === 0) return;
     
-    const headers = ['Waktu', 'Device ID', 'User ID (SSO)', 'Platform', 'Kategori Sektoral', 'Nama Item', 'Aksi', 'Cover URL', 'Content URL'];
+    const headers = ['Waktu', 'Tipe Konten', 'User ID (SSO)', 'Platform', 'Kategori Sektoral', 'Nama Item', 'Aksi', 'Cover URL', 'Content URL'];
     const rows = logs.map(log => [
       new Date(log.created_at).toLocaleString(),
-      log.device_id,
+      (log.content_type || 'fitur').toUpperCase(),
       log.user_id || 'Anonymous',
       log.platform.toUpperCase(),
       log.sector_category.toUpperCase(),
@@ -278,9 +355,13 @@ export default function App() {
 
   // Helper stats computation
   const totalHits = logs.length;
-  const activeDevices = new Set(logs.map(log => log.device_id)).size;
+  const activeUsers = new Set(logs.map(log => log.user_id).filter(Boolean)).size;
   const androidHits = logs.filter(log => log.platform.toLowerCase() === 'android').length;
   const iosHits = logs.filter(log => log.platform.toLowerCase() === 'ios').length;
+
+  // Pagination helpers for Live Logs
+  const totalPages = Math.ceil(logs.length / PAGE_SIZE) || 1;
+  const paginatedLogs = logs.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   // Chart data formatting: Sector categories distribution
   const getSectorChartData = useCallback(() => {
@@ -352,6 +433,15 @@ export default function App() {
             >
               <Terminal />
               Live Logs
+            </a>
+          </li>
+          <li>
+            <a 
+              className={`sidebar-item ${activeTab === 'scoring' ? 'active' : ''}`}
+              onClick={() => setActiveTab('scoring')}
+            >
+              <Activity />
+              User Scoring
             </a>
           </li>
           <li>
@@ -429,6 +519,30 @@ export default function App() {
               ))}
             </select>
 
+            {/* Tombol Refresh / Muat Ulang */}
+            <button 
+              onClick={handleRefreshAll}
+              disabled={loading}
+              title="Muat Ulang Data Terbaru"
+              style={{
+                background: '#374151',
+                color: '#F3F4F6',
+                border: '1px solid #4B5563',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                fontSize: '0.85rem',
+                fontWeight: 500,
+                cursor: loading ? 'wait' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                transition: 'background 0.2s'
+              }}
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              <span>{loading ? 'Memuat...' : 'Refresh'}</span>
+            </button>
+
             {/* Tombol Ekspor CSV */}
             <button 
               onClick={handleExportCSV}
@@ -479,11 +593,11 @@ export default function App() {
               
               <div className="glass-panel stat-card" style={{ '--card-accent': '#10B981' } as React.CSSProperties}>
                 <div className="stat-header">
-                  <span className="stat-title">Perangkat Aktif</span>
+                  <span className="stat-title">Akun / Pengguna Aktif</span>
                   <div className="stat-icon"><Users size={18} /></div>
                 </div>
-                <span className="stat-value">{activeDevices}</span>
-                <span className="stat-subtext">Device unik terdeteksi</span>
+                <span className="stat-value">{activeUsers}</span>
+                <span className="stat-subtext">Akun / User unik terdeteksi</span>
               </div>
 
               <div className="glass-panel stat-card" style={{ '--card-accent': '#3B82F6' } as React.CSSProperties}>
@@ -650,9 +764,60 @@ export default function App() {
         {activeTab === 'logs' && (
           <section className="logs-section">
             <div className="glass-panel logs-card">
-              <div className="chart-header" style={{ marginBottom: '20px' }}>
-                <span className="chart-title">Daftar Lengkap Catatan Aktivitas Pengguna</span>
-                <span className="text-sm text-gray-400">Total: {logs.length} Log</span>
+              <div className="chart-header" style={{ marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <span className="chart-title">Daftar Lengkap Catatan Aktivitas Pengguna</span>
+                  <div className="text-xs text-gray-400 mt-1">
+                    Menampilkan {logs.length > 0 ? ((currentPage - 1) * PAGE_SIZE + 1).toLocaleString('id-ID') : 0} – {Math.min(currentPage * PAGE_SIZE, logs.length).toLocaleString('id-ID')} dari {logs.length.toLocaleString('id-ID')} Total Log
+                  </div>
+                </div>
+
+                {/* Top Pagination Controls */}
+                {totalPages > 1 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <button
+                      onClick={() => setCurrentPage(p => Math.max(p - 1, 1))}
+                      disabled={currentPage === 1}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: '6px',
+                        background: currentPage === 1 ? 'rgba(255,255,255,0.03)' : 'rgba(99,102,241,0.15)',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                        color: currentPage === 1 ? '#4B5563' : '#A5B4FC',
+                        cursor: currentPage === 1 ? 'not-allowed' : 'pointer',
+                        fontSize: '0.8rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      <ChevronLeft size={14} /> Sebelumnya
+                    </button>
+
+                    <span style={{ fontSize: '0.8rem', color: '#9CA3AF', padding: '0 8px' }}>
+                      Hal <strong style={{ color: '#F3F4F6' }}>{currentPage}</strong> / {totalPages}
+                    </span>
+
+                    <button
+                      onClick={() => setCurrentPage(p => Math.min(p + 1, totalPages))}
+                      disabled={currentPage >= totalPages}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: '6px',
+                        background: currentPage >= totalPages ? 'rgba(255,255,255,0.03)' : 'rgba(99,102,241,0.15)',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                        color: currentPage >= totalPages ? '#4B5563' : '#A5B4FC',
+                        cursor: currentPage >= totalPages ? 'not-allowed' : 'pointer',
+                        fontSize: '0.8rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      Berikutnya <ChevronRight size={14} />
+                    </button>
+                  </div>
+                )}
               </div>
               
               <div className="table-container">
@@ -660,7 +825,7 @@ export default function App() {
                   <thead>
                     <tr>
                       <th>Waktu</th>
-                      <th>Device ID</th>
+                      <th>Tipe Konten</th>
                       <th>User ID (SSO)</th>
                       <th>Platform</th>
                       <th>Kategori Sektoral</th>
@@ -669,29 +834,53 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {logs.map((log) => (
-                      <tr key={log.id}>
-                        <td>{new Date(log.created_at).toLocaleString()}</td>
-                        <td style={{ fontFamily: 'monospace' }}>{log.device_id}</td>
-                        <td style={{ color: log.user_id ? '#F59E0B' : '#6B7280', fontWeight: log.user_id ? 'bold' : 'normal' }}>
-                          {log.user_id ? log.user_id : 'Anonymous'}
-                        </td>
-                        <td>
-                          <span className={`badge ${log.platform.toLowerCase() === 'android' ? 'badge-android' : 'badge-ios'}`}>
-                            {log.platform.toUpperCase()}
-                          </span>
-                        </td>
-                        <td>
-                          <span className="text-indigo-400 font-semibold">{log.sector_category.toUpperCase()}</span>
-                        </td>
-                        <td style={{ fontWeight: 500 }}>{log.item_name}</td>
-                        <td>
-                          <span className="badge badge-action">
-                            {log.action_type}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {paginatedLogs.map((log) => {
+                      const rawType = (log.content_type || '').toLowerCase();
+                      let typeLabel = 'FITUR';
+                      let typeClass = 'badge-fitur';
+
+                      if (rawType === 'brs' || log.action_type === 'view_brs_pdf') {
+                        typeLabel = 'BRS';
+                        typeClass = 'badge-brs';
+                      } else if (rawType === 'publikasi' || log.action_type === 'view_publikasi_pdf') {
+                        typeLabel = 'PUBLIKASI';
+                        typeClass = 'badge-publikasi';
+                      } else if (rawType === 'infografis' || log.action_type === 'download_file') {
+                        typeLabel = 'INFOGRAFIS';
+                        typeClass = 'badge-infografis';
+                      } else if (rawType === 'indikator' || (log.action_type === 'view_page' && !log.item_name.toLowerCase().startsWith('halaman') && log.item_name.toLowerCase() !== 'kontak')) {
+                        typeLabel = 'INDIKATOR';
+                        typeClass = 'badge-indikator';
+                      }
+
+                      return (
+                        <tr key={log.id}>
+                          <td style={{ whiteSpace: 'nowrap' }}>{new Date(log.created_at).toLocaleString('id-ID')}</td>
+                          <td>
+                            <span className={`badge ${typeClass}`}>
+                              {typeLabel}
+                            </span>
+                          </td>
+                          <td style={{ color: log.user_id ? '#F59E0B' : '#9CA3AF', fontWeight: log.user_id ? 'bold' : 'normal' }}>
+                            {log.user_id ? log.user_id : 'Guest'}
+                          </td>
+                          <td>
+                            <span className={`badge ${log.platform.toLowerCase() === 'android' ? 'badge-android' : 'badge-ios'}`}>
+                              {log.platform.toUpperCase()}
+                            </span>
+                          </td>
+                          <td>
+                            <span className="text-indigo-400 font-semibold">{log.sector_category.toUpperCase()}</span>
+                          </td>
+                          <td style={{ fontWeight: 500 }}>{log.item_name}</td>
+                          <td>
+                            <span className="badge badge-action">
+                              {log.action_type}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {logs.length === 0 && (
                       <tr>
                         <td colSpan={7} style={{ textAlign: 'center', padding: '32px', color: '#6B7280' }}>
@@ -702,8 +891,323 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
+
+              {/* Bottom Pagination Controls */}
+              {totalPages > 1 && (
+                <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '16px' }}>
+                  <span style={{ fontSize: '0.8rem', color: '#6B7280' }}>
+                    100 baris per halaman (Total {logs.length.toLocaleString('id-ID')} log)
+                  </span>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <button
+                      onClick={() => setCurrentPage(p => Math.max(p - 1, 1))}
+                      disabled={currentPage === 1}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: '6px',
+                        background: currentPage === 1 ? 'rgba(255,255,255,0.03)' : 'rgba(99,102,241,0.15)',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                        color: currentPage === 1 ? '#4B5563' : '#A5B4FC',
+                        cursor: currentPage === 1 ? 'not-allowed' : 'pointer',
+                        fontSize: '0.8rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      <ChevronLeft size={14} /> Sebelumnya
+                    </button>
+
+                    <span style={{ fontSize: '0.8rem', color: '#9CA3AF', padding: '0 8px' }}>
+                      Hal <strong style={{ color: '#F3F4F6' }}>{currentPage}</strong> dari {totalPages}
+                    </span>
+
+                    <button
+                      onClick={() => setCurrentPage(p => Math.min(p + 1, totalPages))}
+                      disabled={currentPage >= totalPages}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: '6px',
+                        background: currentPage >= totalPages ? 'rgba(255,255,255,0.03)' : 'rgba(99,102,241,0.15)',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                        color: currentPage >= totalPages ? '#4B5563' : '#A5B4FC',
+                        cursor: currentPage >= totalPages ? 'not-allowed' : 'pointer',
+                        fontSize: '0.8rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      Berikutnya <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
+        )}
+
+        {activeTab === 'scoring' && (
+          <>
+            {/* Scoring Summary Cards */}
+            <section className="stats-grid">
+              <div className="glass-panel stat-card" style={{ '--card-accent': '#6366F1' } as React.CSSProperties}>
+                <div className="stat-header">
+                  <span className="stat-title">Total Pengguna Terdaftar</span>
+                  <div className="stat-icon"><Users size={18} /></div>
+                </div>
+                <span className="stat-value">{scoringData.length}</span>
+                <span className="stat-subtext">Pengguna unik terdaftar</span>
+              </div>
+              
+              <div className="glass-panel stat-card" style={{ '--card-accent': '#EF4444' } as React.CSSProperties}>
+                <div className="stat-header">
+                  <span className="stat-title">Cold-Start</span>
+                  <div className="stat-icon" style={{ background: 'rgba(239,68,68,0.15)', color: '#EF4444' }}>🔴</div>
+                </div>
+                <span className="stat-value">{scoringData.filter(u => u.phase === 'cold-start').length}</span>
+                <span className="stat-subtext">0 interaksi (30 hari)</span>
+              </div>
+
+              <div className="glass-panel stat-card" style={{ '--card-accent': '#F59E0B' } as React.CSSProperties}>
+                <div className="stat-header">
+                  <span className="stat-title">Warm-Up</span>
+                  <div className="stat-icon" style={{ background: 'rgba(245,158,11,0.15)', color: '#F59E0B' }}>🟡</div>
+                </div>
+                <span className="stat-value">{scoringData.filter(u => u.phase === 'warm-up').length}</span>
+                <span className="stat-subtext">1–9 interaksi (30 hari)</span>
+              </div>
+
+              <div className="glass-panel stat-card" style={{ '--card-accent': '#10B981' } as React.CSSProperties}>
+                <div className="stat-header">
+                  <span className="stat-title">Established</span>
+                  <div className="stat-icon" style={{ background: 'rgba(16,185,129,0.15)', color: '#10B981' }}>🟢</div>
+                </div>
+                <span className="stat-value">{scoringData.filter(u => u.phase === 'established').length}</span>
+                <span className="stat-subtext">≥10 interaksi (30 hari)</span>
+              </div>
+            </section>
+
+            {/* Phase Distribution Chart + Formula Info */}
+            <section className="charts-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px' }}>
+              {/* Phase Pie Chart */}
+              <div className="glass-panel chart-card">
+                <div className="chart-header">
+                  <span className="chart-title">Distribusi Fase Pengguna</span>
+                  <RefreshCw 
+                    size={16} 
+                    className="text-gray-400 cursor-pointer hover:rotate-180 transition-transform" 
+                    onClick={fetchScoringData}
+                  />
+                </div>
+                <div style={{ width: '100%', height: 220, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+                  {scoringData.length === 0 ? (
+                    <span className="text-gray-500 text-sm">Tidak ada data pengguna</span>
+                  ) : (
+                    <ResponsiveContainer>
+                      <PieChart>
+                        <Pie
+                          data={[
+                            { name: 'Cold-Start', value: scoringData.filter(u => u.phase === 'cold-start').length },
+                            { name: 'Warm-Up', value: scoringData.filter(u => u.phase === 'warm-up').length },
+                            { name: 'Established', value: scoringData.filter(u => u.phase === 'established').length },
+                          ].filter(d => d.value > 0)}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={55}
+                          outerRadius={80}
+                          paddingAngle={5}
+                          dataKey="value"
+                        >
+                          <Cell fill="#EF4444" />
+                          <Cell fill="#F59E0B" />
+                          <Cell fill="#10B981" />
+                        </Pie>
+                        <Tooltip contentStyle={{ background: '#111827', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px' }} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: '20px', marginTop: '8px' }}>
+                  {[
+                    { label: 'Cold-Start', color: '#EF4444' },
+                    { label: 'Warm-Up', color: '#F59E0B' },
+                    { label: 'Established', color: '#10B981' },
+                  ].map((item, idx) => (
+                    <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem' }}>
+                      <div style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: item.color }}></div>
+                      <span className="text-gray-300">{item.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Formula Info Panel */}
+              <div className="glass-panel chart-card" style={{ display: 'flex', flexDirection: 'column' }}>
+                <div className="chart-header" style={{ cursor: 'pointer' }} onClick={() => setShowScoringFormula(!showScoringFormula)}>
+                  <span className="chart-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Info size={16} /> Rumus Weighted Hybrid Scoring
+                  </span>
+                  <span className="text-xs text-indigo-400 font-semibold">{showScoringFormula ? '▲ Tutup' : '▼ Buka'}</span>
+                </div>
+                
+                <div style={{ fontSize: '0.82rem', color: '#9CA3AF', lineHeight: '1.6' }}>
+                  <div style={{ marginBottom: '12px' }}>
+                    <strong style={{ color: '#E5E7EB' }}>Final Score</strong> = 0.7 × Affinity<sub>sector</sub> + 0.3 × Freshness<sub>content</sub>
+                  </div>
+                  <div style={{ marginBottom: '8px' }}>
+                    <strong style={{ color: '#E5E7EB' }}>Affinity</strong> = w<sub>e</sub> · S<sub>explicit</sub> + w<sub>f</sub> · S<sub>freq</sub> + w<sub>r</sub> · S<sub>recency</sub>
+                  </div>
+                </div>
+
+                {showScoringFormula && (
+                  <div style={{ marginTop: '12px', fontSize: '0.78rem', color: '#6B7280', lineHeight: '1.8' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                      <thead>
+                        <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
+                          <th style={{ textAlign: 'left', padding: '6px 8px', color: '#9CA3AF', fontWeight: 600 }}>Fase</th>
+                          <th style={{ textAlign: 'center', padding: '6px 8px', color: '#9CA3AF', fontWeight: 600 }}>Interaksi</th>
+                          <th style={{ textAlign: 'center', padding: '6px 8px', color: '#9CA3AF', fontWeight: 600 }}>w<sub>e</sub></th>
+                          <th style={{ textAlign: 'center', padding: '6px 8px', color: '#9CA3AF', fontWeight: 600 }}>w<sub>f</sub></th>
+                          <th style={{ textAlign: 'center', padding: '6px 8px', color: '#9CA3AF', fontWeight: 600 }}>w<sub>r</sub></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                          <td style={{ padding: '6px 8px', color: '#EF4444' }}>🔴 Cold-Start</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px' }}>= 0</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px', color: '#F9FAFB', fontWeight: 700 }}>1.0</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px' }}>0.0</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px' }}>0.0</td>
+                        </tr>
+                        <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                          <td style={{ padding: '6px 8px', color: '#F59E0B' }}>🟡 Warm-Up</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px' }}>1–9</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px', color: '#F9FAFB', fontWeight: 700 }}>0.7</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px', color: '#F9FAFB', fontWeight: 700 }}>0.2</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px', color: '#F9FAFB', fontWeight: 700 }}>0.1</td>
+                        </tr>
+                        <tr>
+                          <td style={{ padding: '6px 8px', color: '#10B981' }}>🟢 Established</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px' }}>≥ 10</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px', color: '#F9FAFB', fontWeight: 700 }}>0.3</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px', color: '#F9FAFB', fontWeight: 700 }}>0.4</td>
+                          <td style={{ textAlign: 'center', padding: '6px 8px', color: '#F9FAFB', fontWeight: 700 }}>0.3</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <div style={{ marginTop: '12px', padding: '8px', background: 'rgba(99,102,241,0.08)', borderRadius: '6px', fontSize: '0.75rem' }}>
+                      <strong style={{ color: '#A5B4FC' }}>Keterangan:</strong><br/>
+                      • S<sub>explicit</sub> = 1.0 jika sektor ∈ onboarding_sectors, 0.0 sebaliknya<br/>
+                      • S<sub>freq</sub> = click_count / max(all_sector_clicks)<br/>
+                      • S<sub>recency</sub> = e<sup>-0.05 × Δt<sub>days</sub></sup><br/>
+                      • Freshness = max(0, 1 − age_days / 90)
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Per-User Scoring Table */}
+            <section className="logs-section">
+              <div className="glass-panel logs-card">
+                <div className="chart-header" style={{ marginBottom: '20px' }}>
+                  <span className="chart-title">Detail Fase & Bobot Per-User (30 Hari Terakhir)</span>
+                  <span className="text-sm text-gray-400">Total: {scoringData.length} Users</span>
+                </div>
+                
+                {scoringLoading ? (
+                  <div style={{ textAlign: 'center', padding: '40px', color: '#6B7280' }}>Loading scoring data...</div>
+                ) : (
+                  <div className="table-container">
+                    <table className="logs-table">
+                      <thead>
+                        <tr>
+                          <th>User UUID / ID</th>
+                          <th>User (SSO)</th>
+                          <th>Platform</th>
+                          <th>Fase</th>
+                          <th>Interaksi</th>
+                          <th>w<sub>explicit</sub></th>
+                          <th>w<sub>freq</sub></th>
+                          <th>w<sub>recency</sub></th>
+                          <th>Sektor Onboarding</th>
+                          <th>Top Sektor</th>
+                          <th>Aktivitas Terakhir</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {scoringData.map((user, idx) => (
+                          <tr key={idx}>
+                            <td style={{ fontFamily: 'monospace', fontSize: '0.75rem' }}>
+                              {user.device_id ? (user.device_id.length > 16 ? user.device_id.slice(0, 16) + '…' : user.device_id) : '—'}
+                            </td>
+                            <td style={{ color: user.user_id ? '#F59E0B' : '#6B7280', fontWeight: user.user_id ? 'bold' : 'normal', fontSize: '0.8rem' }}>
+                              {user.user_id || 'Anonymous'}
+                            </td>
+                            <td>
+                              <span className={`badge ${user.platform?.toLowerCase() === 'android' ? 'badge-android' : 'badge-ios'}`}>
+                                {(user.platform || 'N/A').toUpperCase()}
+                              </span>
+                            </td>
+                            <td>
+                              <span style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '3px 10px',
+                                borderRadius: '12px',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                background: user.phase === 'cold-start' ? 'rgba(239,68,68,0.15)' :
+                                            user.phase === 'warm-up' ? 'rgba(245,158,11,0.15)' :
+                                            'rgba(16,185,129,0.15)',
+                                color: user.phase === 'cold-start' ? '#F87171' :
+                                       user.phase === 'warm-up' ? '#FBBF24' :
+                                       '#34D399',
+                                border: `1px solid ${user.phase === 'cold-start' ? 'rgba(239,68,68,0.3)' :
+                                                      user.phase === 'warm-up' ? 'rgba(245,158,11,0.3)' :
+                                                      'rgba(16,185,129,0.3)'}`,
+                              }}>
+                                {user.phase === 'cold-start' ? '🔴' : user.phase === 'warm-up' ? '🟡' : '🟢'} {user.phase.toUpperCase()}
+                              </span>
+                            </td>
+                            <td style={{ textAlign: 'center', fontWeight: 600, fontSize: '0.9rem' }}>{user.total_interactions}</td>
+                            <td style={{ textAlign: 'center', fontFamily: 'monospace', fontWeight: 700, color: '#A5B4FC' }}>{user.w_explicit.toFixed(1)}</td>
+                            <td style={{ textAlign: 'center', fontFamily: 'monospace', fontWeight: 700, color: '#34D399' }}>{user.w_freq.toFixed(1)}</td>
+                            <td style={{ textAlign: 'center', fontFamily: 'monospace', fontWeight: 700, color: '#FBBF24' }}>{user.w_recency.toFixed(1)}</td>
+                            <td style={{ fontSize: '0.75rem' }}>
+                              {user.onboarding_sectors ? user.onboarding_sectors.join(', ') : <span style={{ color: '#4B5563' }}>—</span>}
+                            </td>
+                            <td>
+                              {user.top_sector ? (
+                                <span className="text-indigo-400 font-semibold" style={{ fontSize: '0.8rem' }}>
+                                  {user.top_sector.toUpperCase()} ({Math.round(user.top_sector_score <= 1 ? user.top_sector_score * 100 : user.top_sector_score)}%)
+                                </span>
+                              ) : (
+                                <span style={{ color: '#4B5563' }}>—</span>
+                              )}
+                            </td>
+                            <td style={{ fontSize: '0.75rem', color: '#9CA3AF' }}>
+                              {new Date(user.last_activity).toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                            </td>
+                          </tr>
+                        ))}
+                        {scoringData.length === 0 && (
+                          <tr>
+                            <td colSpan={11} style={{ textAlign: 'center', padding: '32px', color: '#6B7280' }}>
+                              Belum ada data pengguna yang terekam.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </section>
+          </>
         )}
 
         {activeTab === 'settings' && (
@@ -775,14 +1279,16 @@ export default function App() {
 {`-- 1. Buat Tabel Logs Aktivitas
 create table public.activity_logs (
   id uuid default gen_random_uuid() primary key,
-  device_id text not null,
   action_type text not null,
   sector_category text not null,
   item_name text not null,
   platform text not null,
-  user_id text, -- Untuk integrasi SSO di kemudian hari
+  user_id text, -- ID Pengguna / Email SSO
   cover_url text,
   content_url text,
+  content_type text default 'fitur',
+  contents_id_content uuid references public.contents(id),
+  youtube_streams_id_streams integer references public.youtube_streams(id),
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
