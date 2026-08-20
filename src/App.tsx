@@ -35,6 +35,7 @@ import {
   saveSupabaseCredentials, 
   clearSupabaseCredentials 
 } from './supabaseClient';
+import { AuthProvider, useAuth, LoginPage } from './auth';
 
 // Types for Logs
 interface ActivityLog {
@@ -110,7 +111,8 @@ const GENERATE_MOCK_LOGS = (): ActivityLog[] => {
 
 const COLORS = ['#6366F1', '#10B981', '#EC4899', '#F59E0B', '#3B82F6', '#8B5CF6', '#EF4444'];
 
-export default function App() {
+function DashboardContent() {
+  const { user, session, loading: authLoading, signOut } = useAuth();
   const [activeTab, setActiveTab] = useState<'overview' | 'logs' | 'scoring' | 'settings'>('overview');
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
@@ -407,6 +409,28 @@ export default function App() {
     }));
   }, [logs]);
 
+  if (authLoading) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'var(--bg-main)',
+        color: '#6366F1'
+      }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
+          <RefreshCw size={36} style={{ animation: 'spin 1s linear infinite' }} />
+          <span style={{ fontSize: '0.95rem', color: '#9CA3AF' }}>Memeriksa sesi login Administrator...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session || !user) {
+    return <LoginPage />;
+  }
+
   return (
     <div className="dashboard-container">
       {/* Sidebar Navigation */}
@@ -455,18 +479,56 @@ export default function App() {
           </li>
         </ul>
         
-        {isConnected && (
-          <div style={{ marginTop: 'auto' }}>
-            <button 
-              className="sidebar-item" 
-              onClick={handleDisconnect}
-              style={{ width: '100%', background: 'transparent', border: 'none', textAlign: 'left' }}
-            >
-              <LogOut />
-              Disconnect
-            </button>
+        {/* User Info & Sign Out Button */}
+        <div style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+          <div style={{
+            padding: '10px 12px',
+            marginBottom: '10px',
+            borderRadius: '10px',
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(255, 255, 255, 0.05)'
+          }}>
+            <div style={{ fontSize: '0.7rem', color: '#9CA3AF', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600 }}>
+              Administrator
+            </div>
+            <div style={{
+              fontSize: '0.82rem',
+              color: '#F3F4F6',
+              fontWeight: 500,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              marginTop: '2px'
+            }}>
+              {user.email}
+            </div>
           </div>
-        )}
+
+          <button 
+            onClick={() => signOut()}
+            style={{
+              width: '100%',
+              background: 'rgba(239, 68, 68, 0.12)',
+              color: '#F87171',
+              border: '1px solid rgba(239, 68, 68, 0.25)',
+              borderRadius: '8px',
+              textAlign: 'left',
+              cursor: 'pointer',
+              padding: '10px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+              transition: 'background 0.2s'
+            }}
+            onMouseOver={(e) => (e.currentTarget.style.background = 'rgba(239, 68, 68, 0.22)')}
+            onMouseOut={(e) => (e.currentTarget.style.background = 'rgba(239, 68, 68, 0.12)')}
+          >
+            <LogOut size={16} />
+            <span>Keluar (Logout)</span>
+          </button>
+        </div>
       </aside>
 
       {/* Main Panel Content */}
@@ -1301,5 +1363,13 @@ alter publication supabase_realtime add table activity_logs;`}
         )}
       </main>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <DashboardContent />
+    </AuthProvider>
   );
 }
