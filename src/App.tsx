@@ -41,14 +41,16 @@ import { AuthProvider, useAuth, LoginPage } from './auth';
 interface ActivityLog {
   id: string;
   action_type: string;
-  content_type?: string;
+  category_id?: number | null;
+  module_name?: string | null;
   sector_category: string;
-  item_name: string;
+  categories?: { category: string } | null;
+  title: string;
   platform: string;
   user_id?: string | null;
-  cover_url?: string | null;
-  content_url?: string | null;
-  created_at: string;
+  contents_id_content?: string | null;
+  youtube_streams_id_streams?: number | null;
+  timestamp: string;
 }
 
 // Types for User Scoring
@@ -100,10 +102,10 @@ const GENERATE_MOCK_LOGS = (): ActivityLog[] => {
       id: `mock-${i}`,
       action_type: action,
       sector_category: sector,
-      item_name: item,
+      title: item,
       platform: platform,
       user_id: Math.random() > 0.7 ? `user-${Math.floor(Math.random() * 5) + 1}@bps.go.id` : null,
-      created_at: time.toISOString()
+      timestamp: time.toISOString()
     });
   }
   return logs;
@@ -186,10 +188,10 @@ function DashboardContent() {
       // 1. Ambil batch pertama (0..999) + exact total count dari database
       const { data: firstBatch, count, error } = await supabase
         .from('activity_logs')
-        .select('*', { count: 'exact' })
-        .gte('created_at', startDate)
-        .lt('created_at', endDate)
-        .order('created_at', { ascending: false })
+        .select('*, categories(category)', { count: 'exact' })
+        .gte('timestamp', startDate)
+        .lt('timestamp', endDate)
+        .order('timestamp', { ascending: false })
         .range(0, 999);
         
       if (error) throw error;
@@ -204,10 +206,10 @@ function DashboardContent() {
           batchPromises.push(
             supabase
               .from('activity_logs')
-              .select('*')
-              .gte('created_at', startDate)
-              .lt('created_at', endDate)
-              .order('created_at', { ascending: false })
+              .select('*, categories(category)')
+              .gte('timestamp', startDate)
+              .lt('timestamp', endDate)
+              .order('timestamp', { ascending: false })
               .range(offset, offset + 999)
           );
         }
@@ -219,7 +221,12 @@ function DashboardContent() {
         }
       }
 
-      setLogs(allLogs);
+      const mappedLogs: ActivityLog[] = (allLogs || []).map((l: any) => ({
+        ...l,
+        sector_category: l.categories?.category || l.module_name || 'fitur'
+      }));
+
+      setLogs(mappedLogs);
     } catch (err: any) {
       console.error(err);
       setErrorMsg(err.message || 'Gagal mengambil log aktivitas bulanan.');
@@ -296,8 +303,12 @@ function DashboardContent() {
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'activity_logs' },
           (payload) => {
-            const newLog = payload.new as ActivityLog;
-            const logDate = new Date(newLog.created_at);
+            const raw = payload.new as any;
+            const newLog: ActivityLog = {
+              ...raw,
+              sector_category: raw.categories?.category || raw.module_name || 'fitur'
+            };
+            const logDate = new Date(newLog.timestamp);
             if (logDate.getMonth() === selectedMonth && logDate.getFullYear() === selectedYear) {
               setLogs((prevLogs) => [newLog, ...prevLogs.filter(l => l.id !== newLog.id)]);
             }
@@ -329,17 +340,15 @@ function DashboardContent() {
   const handleExportCSV = () => {
     if (logs.length === 0) return;
     
-    const headers = ['Waktu', 'Tipe Konten', 'User ID (SSO)', 'Platform', 'Kategori Sektoral', 'Nama Item', 'Aksi', 'Cover URL', 'Content URL'];
+    const headers = ['Waktu', 'User ID (SSO)', 'Platform', 'Kategori Sektoral', 'Judul', 'Aksi', 'Module'];
     const rows = logs.map(log => [
-      new Date(log.created_at).toLocaleString(),
-      (log.content_type || 'fitur').toUpperCase(),
+      new Date(log.timestamp).toLocaleString(),
       log.user_id || 'Anonymous',
       log.platform.toUpperCase(),
       log.sector_category.toUpperCase(),
-      log.item_name,
+      log.title,
       log.action_type,
-      log.cover_url || '',
-      log.content_url || ''
+      log.module_name || ''
     ]);
     
     // Using BOM to support UTF-8 in Excel
@@ -383,10 +392,10 @@ function DashboardContent() {
     const hourlyCounts: Record<string, number> = {};
     
     // Sort logs ascending for time chart
-    const sortedLogs = [...logs].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+    const sortedLogs = [...logs].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
     
     sortedLogs.forEach(log => {
-      const date = new Date(log.created_at);
+      const date = new Date(log.timestamp);
       const timeLabel = `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
       hourlyCounts[timeLabel] = (hourlyCounts[timeLabel] || 0) + 1;
     });
@@ -799,7 +808,7 @@ function DashboardContent() {
                   {logs.slice(0, 5).map((log) => (
                     <div key={log.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.04)', paddingBottom: '8px' }}>
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>{log.item_name}</div>
+                        <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>{log.title}</div>
                         <div style={{ display: 'flex', gap: '8px', marginTop: '4px', alignItems: 'center' }}>
                           <span className={`badge ${log.platform.toLowerCase() === 'android' ? 'badge-android' : 'badge-ios'}`} style={{ fontSize: '0.65rem', padding: '2px 6px' }}>
                             {log.platform.toUpperCase()}
@@ -810,7 +819,7 @@ function DashboardContent() {
                         </div>
                       </div>
                       <span style={{ fontSize: '0.75rem', color: '#6B7280' }}>
-                        {new Date(log.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
                   ))}
@@ -897,27 +906,26 @@ function DashboardContent() {
                   </thead>
                   <tbody>
                     {paginatedLogs.map((log) => {
-                      const rawType = (log.content_type || '').toLowerCase();
                       let typeLabel = 'FITUR';
                       let typeClass = 'badge-fitur';
 
-                      if (rawType === 'brs' || log.action_type === 'view_brs_pdf') {
+                      if (log.action_type === 'view_brs_pdf' || log.action_type === 'view_pdf') {
                         typeLabel = 'BRS';
                         typeClass = 'badge-brs';
-                      } else if (rawType === 'publikasi' || log.action_type === 'view_publikasi_pdf') {
+                      } else if (log.action_type === 'view_publikasi_pdf') {
                         typeLabel = 'PUBLIKASI';
                         typeClass = 'badge-publikasi';
-                      } else if (rawType === 'infografis' || log.action_type === 'download_file') {
+                      } else if (log.action_type === 'download_file') {
                         typeLabel = 'INFOGRAFIS';
                         typeClass = 'badge-infografis';
-                      } else if (rawType === 'indikator' || (log.action_type === 'view_page' && !log.item_name.toLowerCase().startsWith('halaman') && log.item_name.toLowerCase() !== 'kontak')) {
+                      } else if (log.action_type === 'view_page' && !log.title.toLowerCase().startsWith('halaman') && log.title.toLowerCase() !== 'kontak') {
                         typeLabel = 'INDIKATOR';
                         typeClass = 'badge-indikator';
                       }
 
                       return (
                         <tr key={log.id}>
-                          <td style={{ whiteSpace: 'nowrap' }}>{new Date(log.created_at).toLocaleString('id-ID')}</td>
+                          <td style={{ whiteSpace: 'nowrap' }}>{new Date(log.timestamp).toLocaleString('id-ID')}</td>
                           <td>
                             <span className={`badge ${typeClass}`}>
                               {typeLabel}
@@ -934,7 +942,7 @@ function DashboardContent() {
                           <td>
                             <span className="text-indigo-400 font-semibold">{log.sector_category.toUpperCase()}</span>
                           </td>
-                          <td style={{ fontWeight: 500 }}>{log.item_name}</td>
+                          <td style={{ fontWeight: 500 }}>{log.title}</td>
                           <td>
                             <span className="badge badge-action">
                               {log.action_type}
@@ -1342,8 +1350,9 @@ function DashboardContent() {
 create table public.activity_logs (
   id uuid default gen_random_uuid() primary key,
   action_type text not null,
-  sector_category text not null,
-  item_name text not null,
+  category_id integer references public.categories(id_category),
+  module_name text,
+  title text not null,
   platform text not null,
   user_id text, -- ID Pengguna / Email SSO
   cover_url text,

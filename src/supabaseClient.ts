@@ -1,6 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-// Get credentials from localStorage or Environment variables
+const DEFAULT_URL = 'https://scjjsselrcynomyhdvyn.supabase.co';
+const DEFAULT_KEY = 'sb_publishable_quE-cS4udgmoxFczxJOW9g_FaybcQjW';
+
+// Get credentials from localStorage, Environment variables, or defaults
 export const getSupabaseCredentials = () => {
   const localUrl = localStorage.getItem('MBOISTATS_SB_URL') || '';
   const localKey = localStorage.getItem('MBOISTATS_SB_KEY') || '';
@@ -8,10 +11,13 @@ export const getSupabaseCredentials = () => {
   const envUrl = (import.meta.env.VITE_SUPABASE_URL as string) || '';
   const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) || '';
   
+  const finalUrl = localUrl || envUrl || DEFAULT_URL;
+  const finalKey = localKey || envKey || DEFAULT_KEY;
+  
   return {
-    url: localUrl || envUrl,
-    key: localKey || envKey,
-    isConfigured: !!(localUrl || envUrl) && !!(localKey || envKey)
+    url: finalUrl,
+    key: finalKey,
+    isConfigured: !!(finalUrl && finalKey)
   };
 };
 

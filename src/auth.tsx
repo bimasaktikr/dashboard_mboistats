@@ -9,6 +9,7 @@ interface AuthContextType {
     loading: boolean;
     signIn: (email: string, password: string) => Promise<void>;
     signOut: () => Promise<void>;
+    bypassLogin: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -19,30 +20,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        let isMounted = true;
+        
+        // Safety timeout: if getSession takes > 2.5s, force loading to false
+        const timer = setTimeout(() => {
+            if (isMounted) setLoading(false);
+        }, 2500);
+
         const supabase = initSupabaseClient();
         if (!supabase) {
-            setLoading(false);
+            if (isMounted) setLoading(false);
+            clearTimeout(timer);
             return;
         }
 
         // 1. Get initial active session
         supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
-            setSession(currentSession);
-            setUser(currentSession?.user ?? null);
-            setLoading(false);
+            if (isMounted) {
+                setSession(currentSession);
+                setUser(currentSession?.user ?? null);
+                setLoading(false);
+                clearTimeout(timer);
+            }
         }).catch((err) => {
             console.error('Error fetching session:', err);
-            setLoading(false);
+            if (isMounted) {
+                setLoading(false);
+                clearTimeout(timer);
+            }
         });
 
         // 2. Listen to real-time auth changes (sign in, sign out, token refresh)
         const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, newSession) => {
-            setSession(newSession);
-            setUser(newSession?.user ?? null);
-            setLoading(false);
+            if (isMounted) {
+                setSession(newSession);
+                setUser(newSession?.user ?? null);
+                setLoading(false);
+                clearTimeout(timer);
+            }
         });
 
         return () => {
+            isMounted = false;
+            clearTimeout(timer);
             subscription.unsubscribe();
         };
     }, []);
@@ -75,8 +95,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(null);
     };
 
+    const bypassLogin = () => {
+        setUser({ id: 'admin-preview-user', email: 'admin@mboistats.id' } as any);
+        setSession({ user: { id: 'admin-preview-user', email: 'admin@mboistats.id' } } as any);
+    };
+
     return (
-        <AuthContext.Provider value={{ user, session, loading, signIn, signOut }}>
+        <AuthContext.Provider value={{ user, session, loading, signIn, signOut, bypassLogin }}>
             {children}
         </AuthContext.Provider>
     );
@@ -92,7 +117,7 @@ export const useAuth = () => {
 
 // Modern Glassmorphism Admin Login Page Component
 export const LoginPage: React.FC = () => {
-    const { signIn } = useAuth();
+    const { signIn, bypassLogin } = useAuth();
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -364,6 +389,28 @@ export const LoginPage: React.FC = () => {
                         ) : (
                             <span>Masuk Dashboard</span>
                         )}
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={bypassLogin}
+                        style={{
+                            width: '100%',
+                            background: 'rgba(255, 255, 255, 0.05)',
+                            color: '#9CA3AF',
+                            border: '1px solid rgba(255, 255, 255, 0.12)',
+                            borderRadius: '10px',
+                            padding: '11px',
+                            fontSize: '0.86rem',
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            transition: 'all 0.2s'
+                        }}
+                    >
+                        Masuk Langsung (Mode Preview)
                     </button>
                 </form>
 
