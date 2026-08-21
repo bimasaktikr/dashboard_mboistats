@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   LayoutDashboard, 
   Database, 
@@ -14,7 +14,9 @@ import {
   Activity,
   Info,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Clock,
+  Zap
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -139,9 +141,14 @@ function DashboardContent() {
   const [scoringData, setScoringData] = useState<UserScoring[]>([]);
   const [scoringLoading, setScoringLoading] = useState<boolean>(false);
   const [showScoringFormula, setShowScoringFormula] = useState<boolean>(false);
+  const [scoringAutoRefreshInterval, setScoringAutoRefreshInterval] = useState<number>(30); // in seconds, default 30s
+  const [scoringLastUpdated, setScoringLastUpdated] = useState<Date | null>(null);
+  const scoringDebounceTimerRef = useRef<any>(null);
+  const isScoringFetchingRef = useRef<boolean>(false);
 
   // Fetch user scoring phases from Supabase RPC
-  const fetchScoringData = async () => {
+  const fetchScoringData = async (silent = false) => {
+    if (isScoringFetchingRef.current) return;
     if (isDemoMode) {
       // Generate demo scoring data
       setScoringData([
@@ -151,36 +158,43 @@ function DashboardContent() {
         { device_id: 'demo-dev-104', user_id: null, platform: 'android', phase: 'warm-up', total_interactions: 8, w_explicit: 0.7, w_freq: 0.2, w_recency: 0.1, onboarding_sectors: ['tenaga_kerja'], top_sector: 'tenaga_kerja', top_sector_score: 50.0, last_activity: new Date(Date.now() - 3600000).toISOString() },
         { device_id: 'demo-dev-105', user_id: 'dosen@mail.com', platform: 'android', phase: 'established', total_interactions: 22, w_explicit: 0.3, w_freq: 0.4, w_recency: 0.3, onboarding_sectors: ['kependudukan', 'perekonomian'], top_sector: 'kependudukan', top_sector_score: 40.9, last_activity: new Date(Date.now() - 7200000).toISOString() },
       ]);
+      setScoringLastUpdated(new Date());
       return;
     }
     const supabase = initSupabaseClient();
     if (!supabase) return;
     
-    setScoringLoading(true);
+    isScoringFetchingRef.current = true;
+    if (!silent) setScoringLoading(true);
     try {
       const { data, error } = await supabase.rpc('get_all_user_scoring_phases');
       if (error) throw error;
       setScoringData(data || []);
+      setScoringLastUpdated(new Date());
     } catch (err: any) {
       console.error('Error fetching user scoring:', err);
     } finally {
-      setScoringLoading(false);
+      if (!silent) setScoringLoading(false);
+      isScoringFetchingRef.current = false;
     }
   };
 
-  // Fetch logs for specific month and year with batching & exact count
-  const fetchLogsForMonth = async (month: number, year: number) => {
+  const [logsAutoRefreshInterval, setLogsAutoRefreshInterval] = useState<number>(30); // in seconds, default 30s
+  const [logsLastUpdated, setLogsLastUpdated] = useState<Date | null>(null);
+
+  // Fetch logs for specific month and year with batching & exact count (unlimited, parallel)
+  const fetchLogsForMonth = async (month: number, year: number, silent = false) => {
     if (isDemoMode) {
       setLogs(GENERATE_MOCK_LOGS());
       setCurrentPage(1);
+      setLogsLastUpdated(new Date());
       return;
     }
     const supabase = initSupabaseClient();
     if (!supabase) return;
     
-    setLoading(true);
+    if (!silent) setLoading(true);
     setErrorMsg('');
-    setCurrentPage(1);
     try {
       const startDate = new Date(year, month, 1).toISOString();
       const endDate = new Date(year, month + 1, 1).toISOString();
@@ -227,11 +241,12 @@ function DashboardContent() {
       }));
 
       setLogs(mappedLogs);
+      setLogsLastUpdated(new Date());
     } catch (err: any) {
       console.error(err);
       setErrorMsg(err.message || 'Gagal mengambil log aktivitas bulanan.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -256,6 +271,70 @@ function DashboardContent() {
       setLogs(GENERATE_MOCK_LOGS());
     }
   }, [selectedMonth, selectedYear, isConnected, isDemoMode]);
+
+  // Auto-refresh interval (polling) & Page Visibility Handler for Overview & Live Logs tabs
+  useEffect(() => {
+    if ((activeTab !== 'overview' && activeTab !== 'logs') || !isConnected || isDemoMode || logsAutoRefreshInterval <= 0) {
+      return;
+    }
+
+    const intervalId = setInterval(() => {
+      if (!document.hidden) {
+        fetchLogsForMonth(selectedMonth, selectedYear, true);
+      }
+    }, logsAutoRefreshInterval * 1000);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && (activeTab === 'overview' || activeTab === 'logs')) {
+        fetchLogsForMonth(selectedMonth, selectedYear, true);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeTab, selectedMonth, selectedYear, isConnected, isDemoMode, logsAutoRefreshInterval]);
+
+  // Debounced trigger for scoring data refresh when realtime events arrive
+  const triggerDebouncedScoringFetch = useCallback(() => {
+    if (scoringDebounceTimerRef.current) {
+      clearTimeout(scoringDebounceTimerRef.current);
+    }
+    scoringDebounceTimerRef.current = setTimeout(() => {
+      if (activeTab === 'scoring' && isConnected && !isDemoMode) {
+        fetchScoringData(true);
+      }
+    }, 4000); // 4 seconds debounce
+  }, [activeTab, isConnected, isDemoMode]);
+
+  // Auto-refresh interval (polling) & Page Visibility Handler for User Scoring tab
+  useEffect(() => {
+    if (activeTab !== 'scoring' || !isConnected || isDemoMode || scoringAutoRefreshInterval <= 0) {
+      return;
+    }
+
+    const intervalId = setInterval(() => {
+      if (!document.hidden) {
+        fetchScoringData(true);
+      }
+    }, scoringAutoRefreshInterval * 1000);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && activeTab === 'scoring') {
+        fetchScoringData(true);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeTab, isConnected, isDemoMode, scoringAutoRefreshInterval]);
 
   // Fetch scoring data when tab switches to 'scoring'
   useEffect(() => {
@@ -298,7 +377,7 @@ function DashboardContent() {
       
       // Setup Realtime Listener
       const channel = activeClient
-        .channel('activity_logs_realtime')
+        .channel('dashboard_realtime_events')
         .on(
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'activity_logs' },
@@ -312,6 +391,22 @@ function DashboardContent() {
             if (logDate.getMonth() === selectedMonth && logDate.getFullYear() === selectedYear) {
               setLogs((prevLogs) => [newLog, ...prevLogs.filter(l => l.id !== newLog.id)]);
             }
+            // Trigger smart debounced scoring refresh
+            triggerDebouncedScoringFetch();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'user_interests' },
+          () => {
+            triggerDebouncedScoringFetch();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'user_all' },
+          () => {
+            triggerDebouncedScoringFetch();
           }
         )
         .subscribe();
@@ -834,6 +929,97 @@ function DashboardContent() {
 
         {activeTab === 'logs' && (
           <section className="logs-section">
+            {/* Live Logs Dynamic Control Bar */}
+            <div className="glass-panel" style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '12px 18px',
+              borderRadius: '12px',
+              marginBottom: '16px',
+              gap: '12px',
+              border: '1px solid rgba(16, 185, 129, 0.25)',
+              background: 'linear-gradient(135deg, rgba(6, 78, 59, 0.3) 0%, rgba(17, 24, 39, 0.6) 100%)'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: 'rgba(16, 185, 129, 0.15)',
+                  padding: '4px 10px',
+                  borderRadius: '20px',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                  fontSize: '0.75rem',
+                  color: '#34D399',
+                  fontWeight: 600
+                }}>
+                  <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: '#10B981' }} />
+                  <span>Realtime WebSocket Active</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#9CA3AF' }}>
+                  <Clock size={14} style={{ color: '#6B7280' }} />
+                  <span>
+                    Terakhir diperbarui:{' '}
+                    <strong style={{ color: '#E5E7EB' }}>
+                      {logsLastUpdated ? logsLastUpdated.toLocaleTimeString('id-ID') : 'Memuat...'}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {/* Auto-Refresh Interval Selector */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#D1D5DB' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#9CA3AF' }}>Auto-Refresh:</span>
+                  <select
+                    value={logsAutoRefreshInterval}
+                    onChange={(e) => setLogsAutoRefreshInterval(Number(e.target.value))}
+                    style={{
+                      background: 'rgba(15, 23, 42, 0.8)',
+                      color: '#F3F4F6',
+                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      borderRadius: '6px',
+                      padding: '4px 8px',
+                      fontSize: '0.75rem',
+                      outline: 'none',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <option value={0}>Mati (Manual)</option>
+                    <option value={15}>15 Detik</option>
+                    <option value={30}>30 Detik (Rekomendasi)</option>
+                    <option value={60}>1 Menit</option>
+                    <option value={300}>5 Menit</option>
+                  </select>
+                </div>
+
+                {/* Manual Refresh Button */}
+                <button
+                  onClick={() => fetchLogsForMonth(selectedMonth, selectedYear, false)}
+                  disabled={loading}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '5px 12px',
+                    borderRadius: '6px',
+                    background: loading ? 'rgba(16, 185, 129, 0.1)' : 'rgba(16, 185, 129, 0.25)',
+                    border: '1px solid rgba(16, 185, 129, 0.4)',
+                    color: '#A7F3D0',
+                    fontSize: '0.75rem',
+                    fontWeight: 500,
+                    cursor: loading ? 'not-allowed' : 'pointer',
+                    transition: 'all 0.2s ease'
+                  }}
+                >
+                  <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+                  {loading ? 'Memperbarui...' : 'Refresh Sekarang'}
+                </button>
+              </div>
+            </div>
+
             <div className="glass-panel logs-card">
               <div className="chart-header" style={{ marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
@@ -1020,6 +1206,97 @@ function DashboardContent() {
 
         {activeTab === 'scoring' && (
           <>
+            {/* User Scoring Dynamic Control Bar */}
+            <div className="glass-panel" style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '12px 18px',
+              borderRadius: '12px',
+              marginBottom: '16px',
+              gap: '12px',
+              border: '1px solid rgba(99, 102, 241, 0.2)',
+              background: 'linear-gradient(135deg, rgba(30, 27, 75, 0.4) 0%, rgba(17, 24, 39, 0.6) 100%)'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: 'rgba(99, 102, 241, 0.15)',
+                  padding: '4px 10px',
+                  borderRadius: '20px',
+                  border: '1px solid rgba(99, 102, 241, 0.3)',
+                  fontSize: '0.75rem',
+                  color: '#818CF8',
+                  fontWeight: 600
+                }}>
+                  <Zap size={13} style={{ color: '#F59E0B' }} />
+                  <span>Smart Dynamic Sync</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#9CA3AF' }}>
+                  <Clock size={14} style={{ color: '#6B7280' }} />
+                  <span>
+                    Terakhir diperbarui:{' '}
+                    <strong style={{ color: '#E5E7EB' }}>
+                      {scoringLastUpdated ? scoringLastUpdated.toLocaleTimeString('id-ID') : 'Memuat...'}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {/* Auto-Refresh Interval Selector */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: '#D1D5DB' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#9CA3AF' }}>Auto-Refresh:</span>
+                  <select
+                    value={scoringAutoRefreshInterval}
+                    onChange={(e) => setScoringAutoRefreshInterval(Number(e.target.value))}
+                    style={{
+                      background: 'rgba(15, 23, 42, 0.8)',
+                      color: '#F3F4F6',
+                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      borderRadius: '6px',
+                      padding: '4px 8px',
+                      fontSize: '0.75rem',
+                      outline: 'none',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <option value={0}>Mati (Manual)</option>
+                    <option value={15}>15 Detik</option>
+                    <option value={30}>30 Detik (Rekomendasi)</option>
+                    <option value={60}>1 Menit</option>
+                    <option value={300}>5 Menit</option>
+                  </select>
+                </div>
+
+                {/* Manual Refresh Button */}
+                <button
+                  onClick={() => fetchScoringData(false)}
+                  disabled={scoringLoading}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '5px 12px',
+                    borderRadius: '6px',
+                    background: scoringLoading ? 'rgba(99, 102, 241, 0.1)' : 'rgba(99, 102, 241, 0.25)',
+                    border: '1px solid rgba(99, 102, 241, 0.4)',
+                    color: '#C7D2FE',
+                    fontSize: '0.75rem',
+                    fontWeight: 500,
+                    cursor: scoringLoading ? 'not-allowed' : 'pointer',
+                    transition: 'all 0.2s ease'
+                  }}
+                >
+                  <RefreshCw size={13} className={scoringLoading ? "animate-spin" : ""} />
+                  {scoringLoading ? 'Memperbarui...' : 'Refresh Sekarang'}
+                </button>
+              </div>
+            </div>
+
             {/* Scoring Summary Cards */}
             <section className="stats-grid">
               <div className="glass-panel stat-card" style={{ '--card-accent': '#6366F1' } as React.CSSProperties}>
@@ -1067,8 +1344,8 @@ function DashboardContent() {
                   <span className="chart-title">Distribusi Fase Pengguna</span>
                   <RefreshCw 
                     size={16} 
-                    className="text-gray-400 cursor-pointer hover:rotate-180 transition-transform" 
-                    onClick={fetchScoringData}
+                    className={`text-gray-400 cursor-pointer hover:rotate-180 transition-transform ${scoringLoading ? 'animate-spin' : ''}`}
+                    onClick={() => fetchScoringData(false)}
                   />
                 </div>
                 <div style={{ width: '100%', height: 220, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
