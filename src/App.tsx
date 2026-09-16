@@ -47,6 +47,7 @@ interface ActivityLog {
   module_name?: string | null;
   sector_category: string;
   categories?: { category: string } | null;
+  contents?: { content_type: string } | null;
   title: string;
   platform: string;
   user_id?: string | null;
@@ -70,6 +71,70 @@ interface UserScoring {
   top_sector_score: number;
   last_activity: string;
 }
+
+export const getLogContentType = (log: ActivityLog): { label: string; badgeClass: string } => {
+  // 1. Prioritas Utama: Dari tabel contents (content_type) jika log berelasi langsung di Supabase
+  const ct = (log.contents?.content_type || '').toLowerCase();
+  if (ct === 'publikasi') return { label: 'PUBLIKASI', badgeClass: 'badge-publikasi' };
+  if (ct === 'brs') return { label: 'BRS', badgeClass: 'badge-brs' };
+  if (ct === 'infografis') return { label: 'INFOGRAFIS', badgeClass: 'badge-infografis' };
+
+  // 2. Dari module_name atau action_type spesifik (yang dicatat oleh LoggerService)
+  const mod = (log.module_name || '').toLowerCase();
+  const act = (log.action_type || '').toLowerCase();
+  const title = (log.title || '').toLowerCase();
+
+  if (mod === 'publikasi' || act === 'view_publikasi_pdf' || act === 'download_publikasi') {
+    return { label: 'PUBLIKASI', badgeClass: 'badge-publikasi' };
+  }
+  if (mod === 'brs' || act === 'view_brs_pdf' || act === 'download_brs') {
+    return { label: 'BRS', badgeClass: 'badge-brs' };
+  }
+  if (mod === 'infografis' || act === 'download_infografis') {
+    return { label: 'INFOGRAFIS', badgeClass: 'badge-infografis' };
+  }
+  if (mod === 'indikator') {
+    return { label: 'INDIKATOR', badgeClass: 'badge-indikator' };
+  }
+  if (mod === 'fitur') {
+    return { label: 'FITUR', badgeClass: 'badge-fitur' };
+  }
+
+  // 3. Fallback cerdas untuk data log lama
+  const isBrsPattern = (t: string) =>
+    t.includes('berita resmi') ||
+    t.includes('brs') ||
+    t.includes('perkembangan') ||
+    t.includes('inflasi') ||
+    t.includes('ekspor') ||
+    t.includes('impor') ||
+    t.includes('luas panen') ||
+    t.includes('tingkat penghunian kamar') ||
+    t.includes('pariwisata');
+
+  if (act === 'download_file') {
+    if (title.includes('infografis')) {
+      return { label: 'INFOGRAFIS', badgeClass: 'badge-infografis' };
+    }
+    if (isBrsPattern(title)) {
+      return { label: 'BRS', badgeClass: 'badge-brs' };
+    }
+    return { label: 'PUBLIKASI', badgeClass: 'badge-publikasi' };
+  }
+
+  if (act === 'view_pdf') {
+    if (isBrsPattern(title)) {
+      return { label: 'BRS', badgeClass: 'badge-brs' };
+    }
+    return { label: 'PUBLIKASI', badgeClass: 'badge-publikasi' };
+  }
+
+  if (act === 'view_page' && !title.startsWith('halaman') && title !== 'kontak') {
+    return { label: 'INDIKATOR', badgeClass: 'badge-indikator' };
+  }
+
+  return { label: 'FITUR', badgeClass: 'badge-fitur' };
+};
 
 // Mock/Demo logs for visualization
 const GENERATE_MOCK_LOGS = (): ActivityLog[] => {
@@ -200,15 +265,36 @@ function DashboardContent() {
       const endDate = new Date(year, month + 1, 1).toISOString();
 
       // 1. Ambil batch pertama (0..999) + exact total count dari database
-      const { data: firstBatch, count, error } = await supabase
+      let selectQuery = '*, categories(category), contents(content_type)';
+      let firstBatch: any[] | null = null;
+      let count: number | null = null;
+
+      const { data: batchData, count: batchCount, error } = await supabase
         .from('activity_logs')
-        .select('*, categories(category)', { count: 'exact' })
+        .select(selectQuery, { count: 'exact' })
         .gte('timestamp', startDate)
         .lt('timestamp', endDate)
         .order('timestamp', { ascending: false })
         .range(0, 999);
         
-      if (error) throw error;
+      if (error) {
+        // Fallback jika PostgREST schema cache belum mendeteksi relasi contents
+        console.warn('Query with contents relation notice:', error.message);
+        selectQuery = '*, categories(category)';
+        const fallbackRes = await supabase
+          .from('activity_logs')
+          .select(selectQuery, { count: 'exact' })
+          .gte('timestamp', startDate)
+          .lt('timestamp', endDate)
+          .order('timestamp', { ascending: false })
+          .range(0, 999);
+        if (fallbackRes.error) throw fallbackRes.error;
+        firstBatch = fallbackRes.data;
+        count = fallbackRes.count;
+      } else {
+        firstBatch = batchData;
+        count = batchCount;
+      }
 
       let allLogs = firstBatch || [];
       const totalCount = count ?? allLogs.length;
@@ -220,7 +306,7 @@ function DashboardContent() {
           batchPromises.push(
             supabase
               .from('activity_logs')
-              .select('*, categories(category)')
+              .select(selectQuery)
               .gte('timestamp', startDate)
               .lt('timestamp', endDate)
               .order('timestamp', { ascending: false })
@@ -435,9 +521,10 @@ function DashboardContent() {
   const handleExportCSV = () => {
     if (logs.length === 0) return;
     
-    const headers = ['Waktu', 'User ID (SSO)', 'Platform', 'Kategori Sektoral', 'Judul', 'Aksi', 'Module'];
+    const headers = ['Waktu', 'Tipe Konten', 'User ID (SSO)', 'Platform', 'Kategori Sektoral', 'Judul', 'Aksi', 'Module'];
     const rows = logs.map(log => [
       new Date(log.timestamp).toLocaleString(),
+      getLogContentType(log).label,
       log.user_id || 'Anonymous',
       log.platform.toUpperCase(),
       log.sector_category.toUpperCase(),
@@ -1092,22 +1179,7 @@ function DashboardContent() {
                   </thead>
                   <tbody>
                     {paginatedLogs.map((log) => {
-                      let typeLabel = 'FITUR';
-                      let typeClass = 'badge-fitur';
-
-                      if (log.action_type === 'view_brs_pdf' || log.action_type === 'view_pdf') {
-                        typeLabel = 'BRS';
-                        typeClass = 'badge-brs';
-                      } else if (log.action_type === 'view_publikasi_pdf') {
-                        typeLabel = 'PUBLIKASI';
-                        typeClass = 'badge-publikasi';
-                      } else if (log.action_type === 'download_file') {
-                        typeLabel = 'INFOGRAFIS';
-                        typeClass = 'badge-infografis';
-                      } else if (log.action_type === 'view_page' && !log.title.toLowerCase().startsWith('halaman') && log.title.toLowerCase() !== 'kontak') {
-                        typeLabel = 'INDIKATOR';
-                        typeClass = 'badge-indikator';
-                      }
+                      const { label: typeLabel, badgeClass: typeClass } = getLogContentType(log);
 
                       return (
                         <tr key={log.id}>
